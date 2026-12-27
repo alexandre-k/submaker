@@ -43,7 +43,7 @@ Grab a prebuilt archive from [Releases](https://github.com/alexandre-k/subtitle-
 | **Linux (AppImage)** | `subs-rs-linux-x86_64.AppImage` | Single-file portable app (`chmod +x` and run; includes `ffmpeg` + Vulkan) |
 | **Linux (Flatpak)** | `subs-rs-linux-x86_64.flatpak` | `flatpak install --user subs-rs-linux-x86_64.flatpak` → `flatpak run io.github.alexandre_k.SubtitleGenerator` |
 | **Linux (Tarball)** | `subs-rs-linux-x86_64.tar.gz` | Vulkan (NVIDIA, AMD, Intel, or CPU) + `ffmpeg` |
-| **Linux (CUDA)** | `subs-rs-linux-x86_64-cuda.tar.gz` | NVIDIA CUDA 12 runtime + cuBLAS |
+| **Linux (CUDA)** | `subs-rs-linux-x86_64-cuda.tar.gz` | GTX 16 and RTX 20 to 50 series; needs the CUDA 12 runtime + cuBLAS (other GPUs: use the packages above) |
 | **macOS (Apple Silicon)** | `subs-rs-macos-arm64.dmg` / `.tar.gz` | Drag `SubMaker.app` to Applications (Metal GPU + `ffmpeg` included) |
 | **Windows** | `subs-rs-windows-x86_64.zip` | Unpack and double-click `subs-rs-gui.exe` or `Start SubMaker.bat` (Vulkan + `ffmpeg.exe`) |
 
