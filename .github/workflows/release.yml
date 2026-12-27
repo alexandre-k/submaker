@@ -231,9 +231,16 @@ jobs:
     outputs:
       built: ${{ steps.done.outputs.built }}
     env:
-      # Consumer cards only, one compiler pass each: GTX 16xx and RTX 20xx (75), RTX 30xx (86),
-      # RTX 40xx (89), RTX 50xx (120a). Other GPUs can use the Vulkan archive.
+      # Consumer cards from 2018 on. Each entry is one more compiler pass:
+      #   75-real    RTX 20xx (2018) and GTX 16xx (2019)
+      #   86-real    RTX 30xx (2020)
+      #   89-real    RTX 40xx (2022)
+      #   120a-real  RTX 50xx (2025)
       CMAKE_CUDA_ARCHITECTURES: "75-real;86-real;89-real;120a-real"
+      # Older consumer cards, off unless someone asks for them (they can use the Vulkan archive):
+      #   52-real    GTX 9xx (2014)
+      #   61-real    GTX 10xx (2016)
+      # CMAKE_CUDA_ARCHITECTURES: "52-real;61-real;75-real;86-real;89-real;120a-real"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
