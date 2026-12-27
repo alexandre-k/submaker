@@ -86,6 +86,15 @@ jobs:
           lib="$(clang --print-resource-dir)/lib/darwin/libclang_rt.osx.a"
           test -f "$lib"
           echo "RUSTFLAGS=-C link-arg=$lib" >> "$GITHUB_ENV"
+      # Keeps the compiled dependencies (whisper.cpp above all) for the next release. After the steps
+      # that set variables, because those are part of the cache key.
+      - name: Reuse compiled dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.archive }}-${{ env.VULKAN_VERSION }}
+          workspaces: |
+            . -> ${{ env.CARGO_TARGET_DIR || 'target' }}
+            gui -> ${{ env.CARGO_TARGET_DIR || 'target' }}
       - name: Build subs-rs (${{ matrix.features }})
         run: cargo build --release --features ${{ matrix.features }}
       # On Linux the shader generator only prints "cannot compile" and goes on, which would ship a
@@ -201,11 +210,14 @@ jobs:
           path: subs-rs-macos-arm64.dmg
 
   # Optional NVIDIA CUDA build for Linux. It needs the CUDA runtime and cuBLAS (CUDA 12) on the
-  # user's machine, so the Vulkan archive stays the default; a failure here does not stop a release.
+  # user's machine, so the Vulkan archive stays the default. It can take up to an hour, so the release
+  # does not wait for it: `release-cuda` adds it afterwards, and a failure here changes nothing else.
   build-cuda:
     name: subs-rs-linux-x86_64-cuda
     runs-on: ubuntu-22.04
     continue-on-error: true
+    outputs:
+      built: ${{ steps.done.outputs.built }}
     env:
       # Turing through Hopper (RTX 20xx-40xx, A100, H100) plus PTX for newer GPUs.
       CMAKE_CUDA_ARCHITECTURES: "75-real;80-real;86-real;89-real;90"
@@ -218,6 +230,12 @@ jobs:
           method: network
           sub-packages: '["nvcc", "cudart", "cudart-dev"]'
           non-cuda-sub-packages: '["libcublas", "libcublas-dev"]'
+      - name: Reuse compiled dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            gui
       - name: Build subs-rs (cuda)
         run: cargo build --release --features cuda
       - name: Build subs-rs-gui
@@ -234,12 +252,16 @@ jobs:
         with:
           name: subs-rs-linux-x86_64-cuda
           path: subs-rs-linux-x86_64-cuda.tar.gz
+      - id: done
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
 
   release:
     name: Publish GitHub Release
-    needs: [build, build-cuda]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.create_release) }}
+    needs: build
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.create_release }}
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - name: Determine release tag
@@ -268,3 +290,20 @@ jobs:
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: release-assets/*
+
+  release-cuda:
+    name: Add the CUDA archive to the release
+    needs: [release, build-cuda]
+    # build-cuda counts as successful even when it fails (continue-on-error), hence its output.
+    if: ${{ needs.build-cuda.outputs.built == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: subs-rs-linux-x86_64-cuda
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" subs-rs-linux-x86_64-cuda.tar.gz --clobber
