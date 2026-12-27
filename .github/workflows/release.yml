@@ -77,13 +77,25 @@ jobs:
           echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
           # Keep whisper-rs-sys / ggml-vulkan ExternalProject paths under Windows' 260-char MAX_PATH.
           echo "CARGO_TARGET_DIR=D:\\t" >> "$GITHUB_ENV"
-      - name: Build subs-rs (${{ matrix.features }})
-        shell: bash
+      # whisper.cpp's Metal code checks the macOS version at run time with a function from clang's
+      # runtime library, which rustc does not link by itself.
+      - name: Link clang's runtime library (macOS)
+        if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          cargo build --release -vv --features ${{ matrix.features }} 2>&1 | tee "$RUNNER_TEMP/build.log"
-          # On Linux the shader generator only prints this and goes on, leaving a broken GPU backend.
-          if grep -F "cannot compile " "$RUNNER_TEMP/build.log"; then
+          lib="$(clang --print-resource-dir)/lib/darwin/libclang_rt.osx.a"
+          test -f "$lib"
+          echo "RUSTFLAGS=-C link-arg=$lib" >> "$GITHUB_ENV"
+      - name: Build subs-rs (${{ matrix.features }})
+        run: cargo build --release --features ${{ matrix.features }}
+      # On Linux the shader generator only prints "cannot compile" and goes on, which would ship a
+      # broken GPU backend. Cargo keeps that output in files next to the `out` directories.
+      - name: Check that every Vulkan shader compiled (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          grep -rqIF --exclude-dir=out "Generate vulkan shaders" target/release/build
+          if grep -rhIF --exclude-dir=out "cannot compile " target/release/build; then
             echo "::error::Some Vulkan shaders did not compile"
             exit 1
           fi
