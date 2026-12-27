@@ -41,19 +41,16 @@ jobs:
             features: vulkan
             archive: subs-rs-linux-x86_64
             vulkan: true
-          # GitHub retired macos-14 in November 2026; MACOSX_DEPLOYMENT_TARGET keeps older macOS working.
-          - os: macos-15
-            features: metal
-            archive: subs-rs-macos-arm64
-            vulkan: false
+            target: target
           - os: windows-2022
             features: vulkan
             archive: subs-rs-windows-x86_64
             vulkan: true
-    env:
+            target: ../../../t # D:\t, see CARGO_TARGET_DIR below
+    env: &build-env
       # Same minimum as LSMinimumSystemVersion in packaging/macos/build-dmg.sh (ignored elsewhere).
       MACOSX_DEPLOYMENT_TARGET: "13.0"
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Install the Vulkan SDK (headers and the glslc shader compiler)
@@ -92,9 +89,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.archive }}-${{ env.VULKAN_VERSION }}
-          workspaces: |
-            . -> ${{ env.CARGO_TARGET_DIR || 'target' }}
-            gui -> ${{ env.CARGO_TARGET_DIR || 'target' }}
+          workspaces: . -> ${{ matrix.target }}
       - name: Build subs-rs (${{ matrix.features }})
         run: cargo build --release --features ${{ matrix.features }}
       # On Linux the shader generator only prints "cannot compile" and goes on, which would ship a
@@ -209,6 +204,23 @@ jobs:
           name: subs-rs-macos-arm64.dmg
           path: subs-rs-macos-arm64.dmg
 
+  # Same steps as `build`, but on its own: a macOS runner can take a while to become free, and the
+  # release does not wait for it. `release-macos` adds the packages when they are ready.
+  build-macos:
+    name: ${{ matrix.archive }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          # GitHub retired macos-14 in November 2026; MACOSX_DEPLOYMENT_TARGET keeps older macOS working.
+          - os: macos-15
+            features: metal
+            archive: subs-rs-macos-arm64
+            vulkan: false
+            target: target
+    env: *build-env
+    steps: *build-steps
+
   # Optional NVIDIA CUDA build for Linux. It needs the CUDA runtime and cuBLAS (CUDA 12) on the
   # user's machine, so the Vulkan archive stays the default. It can take up to an hour, so the release
   # does not wait for it: `release-cuda` adds it afterwards, and a failure here changes nothing else.
@@ -291,19 +303,34 @@ jobs:
           generate_release_notes: true
           files: release-assets/*
 
+  # The packages that finish after the release was published.
+  release-macos:
+    name: Add the macOS apps to the release
+    needs: [release, build-macos]
+    runs-on: ubuntu-latest
+    env:
+      PACKAGES: subs-rs-macos-arm64*
+    steps: &add-packages
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ env.PACKAGES }}
+          path: late-assets
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          ls -lh late-assets
+          gh release upload "$TAG" late-assets/* --clobber
+
   release-cuda:
     name: Add the CUDA archive to the release
     needs: [release, build-cuda]
     # build-cuda counts as successful even when it fails (continue-on-error), hence its output.
     if: ${{ needs.build-cuda.outputs.built == 'true' }}
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: subs-rs-linux-x86_64-cuda
-      - name: Upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.release.outputs.tag }}
-        run: gh release upload "$TAG" subs-rs-linux-x86_64-cuda.tar.gz --clobber
+    env:
+      PACKAGES: subs-rs-linux-x86_64-cuda
+    steps: *add-packages
