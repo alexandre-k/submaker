@@ -3,6 +3,9 @@ runtime: org.freedesktop.Platform
 runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
 command: subs-rs-gui
+# Older flatpak-builder versions (1.2 on the Ubuntu 22.04 release runner) run the `appstream-compose`
+# tool, which the 24.08 SDK no longer has. It only builds a software-centre catalog entry.
+appstream-compose: false
 finish-args:
   # Download Whisper/VAD/diarization models on first run and talk to local/remote LLMs
   - --share=network
