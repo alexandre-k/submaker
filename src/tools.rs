@@ -42,14 +42,15 @@ pub const UV: WheelTool = WheelTool {
 };
 
 /// Folder for downloaded programs: `$SUBS_RS_TOOLS_DIR`, else the OS cache folder +
-/// `subs-rs/bin` (`~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows).
+/// `submaker/bin` (`~/.cache/submaker/bin` on Linux, `~/Library/Caches/submaker/bin` on macOS,
+/// `%LOCALAPPDATA%\submaker\bin` on Windows).
 pub fn tools_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SUBS_RS_TOOLS_DIR").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
     dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("subs-rs")
+        .join("submaker")
         .join("bin")
 }
 

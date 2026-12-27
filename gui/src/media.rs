@@ -210,8 +210,13 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
     {
         return Some(beside);
     }
-    let cached = dirs::cache_dir()?.join("subs-rs").join("bin").join(&file);
-    cached.is_file().then_some(cached)
+    let cache = dirs::cache_dir()?;
+    let cached = cache.join("submaker").join("bin").join(&file);
+    if cached.is_file() {
+        return Some(cached);
+    }
+    let legacy = cache.join("subs-rs").join("bin").join(&file);
+    legacy.is_file().then_some(legacy)
 }
 
 pub fn parse_ffprobe_json(raw: &str) -> (Option<f64>, Vec<AudioTrackInfo>) {

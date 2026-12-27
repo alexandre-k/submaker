@@ -18,11 +18,13 @@ const WHISPER_REPO: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve
 const VAD_REPO: &str = "https://huggingface.co/ggml-org/whisper-vad/resolve/main";
 
 /// Folders searched for model files, in order: the OS cache folder (`~/.cache` on Linux,
-/// `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows) + `whisper-cpp`, then the legacy
-/// `~/.cache/whisper-cpp` used by earlier versions. New downloads go to the first one.
+/// `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows) + `submaker/whisper-cpp`, then the
+/// legacy `whisper-cpp` and `~/.cache/whisper-cpp` folders used by earlier versions. New downloads
+/// go to the first one.
 pub fn model_dirs() -> Vec<PathBuf> {
     let mut dirs_out: Vec<PathBuf> = Vec::new();
     if let Some(cache) = dirs::cache_dir() {
+        dirs_out.push(cache.join("submaker").join("whisper-cpp"));
         dirs_out.push(cache.join("whisper-cpp"));
     }
     if let Some(home) = dirs::home_dir() {
@@ -32,7 +34,7 @@ pub fn model_dirs() -> Vec<PathBuf> {
         }
     }
     if dirs_out.is_empty() {
-        dirs_out.push(std::env::temp_dir().join("whisper-cpp"));
+        dirs_out.push(std::env::temp_dir().join("submaker").join("whisper-cpp"));
     }
     dirs_out
 }
@@ -307,6 +309,7 @@ pub(crate) mod tests {
         let dirs_list = model_dirs();
         assert!(!dirs_list.is_empty());
         assert!(dirs_list.iter().all(|d| d.ends_with("whisper-cpp")));
+        assert!(dirs_list[0].ends_with(Path::new("submaker").join("whisper-cpp")));
         let p = default_model_path("ggml-does-not-exist-xyz.bin");
         assert_eq!(p, dirs_list[0].join("ggml-does-not-exist-xyz.bin"));
     }

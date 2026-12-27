@@ -202,12 +202,14 @@ pub fn is_gpu_lock_held() -> bool {
     }
 }
 
-/// Whisper/VAD model folder, as `subs-rs` resolves it: the OS cache folder + `whisper-cpp`
-/// (`~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows), unless the
-/// default model already sits in the legacy `~/.cache/whisper-cpp`.
+/// Whisper/VAD model folder, as `subs-rs` resolves it: the OS cache folder +
+/// `submaker/whisper-cpp` (`~/.cache/submaker/whisper-cpp` on Linux,
+/// `~/Library/Caches/submaker/whisper-cpp` on macOS, `%LOCALAPPDATA%\submaker\whisper-cpp` on
+/// Windows), unless the default model already sits in a legacy `whisper-cpp` cache folder.
 pub fn whisper_cache_dir() -> PathBuf {
     let mut dirs_list: Vec<PathBuf> = Vec::new();
     if let Some(cache) = dirs::cache_dir() {
+        dirs_list.push(cache.join("submaker").join("whisper-cpp"));
         dirs_list.push(cache.join("whisper-cpp"));
     }
     if let Some(home) = dirs::home_dir() {
@@ -217,7 +219,7 @@ pub fn whisper_cache_dir() -> PathBuf {
         }
     }
     if dirs_list.is_empty() {
-        return std::env::temp_dir().join("whisper-cpp");
+        return std::env::temp_dir().join("submaker").join("whisper-cpp");
     }
     dirs_list
         .iter()

@@ -173,7 +173,7 @@ pub fn ensure_backend(b: &Backend, opts: &SetupOpts) -> Result<(), String> {
     }
     let lock_target = dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("subs-rs")
+        .join("submaker")
         .join("diarize-setup");
     let _lock = models::lock_for(&lock_target, "another diarization setup")?;
     if is_ready(b) {
@@ -508,7 +508,7 @@ pub struct RunOpts {
 fn script_path(b: &Backend) -> Result<PathBuf, String> {
     let dir = dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("subs-rs")
+        .join("submaker")
         .join("python");
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
@@ -645,7 +645,7 @@ pub fn run(opts: &RunOpts) -> Result<(), String> {
                 .unwrap_or_else(|| {
                     dirs::cache_dir()
                         .unwrap_or_else(std::env::temp_dir)
-                        .join("subs-rs")
+                        .join("submaker")
                         .join("sherpa-onnx")
                 }),
         );

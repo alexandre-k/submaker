@@ -63,10 +63,13 @@ jobs:
       - name: Install the Vulkan loader (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libvulkan1
-      - name: Point bindgen at LLVM (Windows)
+      - name: Point bindgen at LLVM and shorten target dir (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+        run: |
+          echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+          # Keep whisper-rs-sys / ggml-vulkan ExternalProject paths under Windows' 260-char MAX_PATH.
+          echo "CARGO_TARGET_DIR=D:\\t" >> "$GITHUB_ENV"
       - name: Build subs-rs (${{ matrix.features }})
         run: cargo build --release --features ${{ matrix.features }}
       - name: Build subs-rs-gui
@@ -78,8 +81,10 @@ jobs:
           exe=""
           [[ "$RUNNER_OS" == Windows ]] && exe=".exe"
           dir="${{ matrix.archive }}"
+          target_dir="${CARGO_TARGET_DIR:-target}"
+          gui_target_dir="${CARGO_TARGET_DIR:-gui/target}"
           mkdir -p "$dir"
-          cp "target/release/subs-rs$exe" "gui/target/release/subs-rs-gui$exe" "$dir/"
+          cp "$target_dir/release/subs-rs$exe" "$gui_target_dir/release/subs-rs-gui$exe" "$dir/"
           python3 packaging/fetch_ffmpeg.py "$dir/ffmpeg$exe"
           cp README.md HOWTO.md "$dir/"
           [[ -f LICENSE ]] && cp LICENSE "$dir/"

@@ -186,7 +186,7 @@ struct Args {
     #[arg(long)]
     diarize_rttm: Option<PathBuf>,
     /// Silero VAD model (ggml) used to drop words Whisper invents where nobody speaks
-    /// (default: <OS cache dir>/whisper-cpp/ggml-silero-v6.2.0.bin; downloaded on first use)
+    /// (default: <OS cache dir>/submaker/whisper-cpp/ggml-silero-v6.2.0.bin; downloaded on first use)
     #[arg(long)]
     vad_model: Option<String>,
     /// Silero VAD speech probability threshold (lower keeps quieter speech)
