@@ -1,270 +1,32 @@
-# Build standalone subs-rs + subs-rs-gui packages and publish them to a GitHub Release.
-# Triggers on any `v*` tag push, or manually via Actions > Release > Run workflow
-# (creates a release by default using the provided tag or `v<Cargo.toml version>`).
-#
-# Nothing here is tied to one machine: no Distrobox, no nvidia_uvm, no single CUDA architecture.
-# At run time the binaries download what they miss (Whisper/VAD models, a static ffmpeg, uv and
-# the diarization venvs) on first use.
+# Throwaway: tests the publish step with the packages of an earlier run, as a draft release.
 name: Release
-
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag (e.g. v0.1.0); leave empty to use v<Cargo.toml version>"
-        required: false
-        default: ""
-      create_release:
-        description: "Create/update a GitHub Release with the packaged apps"
-        type: boolean
-        required: false
-        default: true
-
+      run_id:
+        required: true
 permissions:
   contents: write
-
-env:
-  CARGO_TERM_COLOR: always
-
+  actions: read
 jobs:
-  build:
-    name: ${{ matrix.archive }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Vulkan runs on NVIDIA, AMD and Intel GPUs, and whisper.cpp uses the CPU without one.
-          - os: ubuntu-22.04
-            features: vulkan
-            archive: subs-rs-linux-x86_64
-            vulkan: true
-          # GitHub retired macos-14 in November 2026; MACOSX_DEPLOYMENT_TARGET keeps older macOS working.
-          - os: macos-15
-            features: metal
-            archive: subs-rs-macos-arm64
-            vulkan: false
-          - os: windows-2022
-            features: vulkan
-            archive: subs-rs-windows-x86_64
-            vulkan: true
-    env:
-      # Same minimum as LSMinimumSystemVersion in packaging/macos/build-dmg.sh (ignored elsewhere).
-      MACOSX_DEPLOYMENT_TARGET: "13.0"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install the Vulkan SDK (headers and the glslc shader compiler)
-        if: matrix.vulkan
-        uses: jakoch/install-vulkan-sdk-action@v1
-        with:
-          # Not `latest`: glslc from SDK 1.4.370 rejects 16 shaders of the whisper.cpp that
-          # whisper-rs-sys 0.15 bundles (duplicate RoundingModeRTE). Bump together with whisper-rs.
-          vulkan_version: 1.4.335.0
-          install_runtime: true
-          cache: true
-          stripdown: true
-      # libvulkan1 has only libvulkan.so.1; linking with -lvulkan needs libvulkan.so from the -dev package.
-      - name: Install the Vulkan loader and its link library (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libvulkan1 libvulkan-dev
-      - name: Point bindgen at LLVM and shorten target dir (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
-          # Keep whisper-rs-sys / ggml-vulkan ExternalProject paths under Windows' 260-char MAX_PATH.
-          echo "CARGO_TARGET_DIR=D:\\t" >> "$GITHUB_ENV"
-      # whisper.cpp's Metal code checks the macOS version at run time with a function from clang's
-      # runtime library, which rustc does not link by itself.
-      - name: Link clang's runtime library (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          lib="$(clang --print-resource-dir)/lib/darwin/libclang_rt.osx.a"
-          test -f "$lib"
-          echo "RUSTFLAGS=-C link-arg=$lib" >> "$GITHUB_ENV"
-      - name: Build subs-rs (${{ matrix.features }})
-        run: cargo build --release --features ${{ matrix.features }}
-      # On Linux the shader generator only prints "cannot compile" and goes on, which would ship a
-      # broken GPU backend. Cargo keeps that output in files next to the `out` directories.
-      - name: Check that every Vulkan shader compiled (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          grep -rqIF --exclude-dir=out "Generate vulkan shaders" target/release/build
-          if grep -rhIF --exclude-dir=out "cannot compile " target/release/build; then
-            echo "::error::Some Vulkan shaders did not compile"
-            exit 1
-          fi
-      - name: Build subs-rs-gui
-        run: cargo build --release --manifest-path gui/Cargo.toml
-      - name: Package
-        shell: bash
-        run: |
-          set -euo pipefail
-          exe=""
-          [[ "$RUNNER_OS" == Windows ]] && exe=".exe"
-          dir="${{ matrix.archive }}"
-          target_dir="${CARGO_TARGET_DIR:-target}"
-          gui_target_dir="${CARGO_TARGET_DIR:-gui/target}"
-          mkdir -p "$dir"
-          cp "$target_dir/release/subs-rs$exe" "$gui_target_dir/release/subs-rs-gui$exe" "$dir/"
-          python3 packaging/fetch_ffmpeg.py "$dir/ffmpeg$exe"
-          cp README.md HOWTO.md "$dir/"
-          [[ -f LICENSE ]] && cp LICENSE "$dir/"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            # subs-rs.exe does not start without these DLLs, and Windows itself has none of them: the
-            # Vulkan loader comes with a GPU driver, the C++ runtime with other programs.
-            cp "$(cygpath "$VULKAN_SDK")/runtime/x64/vulkan-1.dll" "$dir/"
-            crt="$(printf '%s\n' "/c/Program Files/Microsoft Visual Studio/2022/"*/VC/Redist/MSVC/*/x64/Microsoft.VC143.CRT | sort -V | tail -n 1)"
-            cp "$crt"/{msvcp140,vcruntime140,vcruntime140_1}.dll "$dir/"
-            printf '@echo off\r\nstart "" "%%~dp0subs-rs-gui.exe"\r\n' > "$dir/Start SubMaker.bat"
-            7z a -tzip "$dir.zip" "$dir" > /dev/null
-            echo "ASSET=$dir.zip" >> "$GITHUB_ENV"
-          else
-            tar -czf "$dir.tar.gz" "$dir"
-            echo "ASSET=$dir.tar.gz" >> "$GITHUB_ENV"
-          fi
-      - name: Smoke test
-        shell: bash
-        run: |
-          set -euo pipefail
-          exe=""
-          [[ "$RUNNER_OS" == Windows ]] && exe=".exe"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            objdump -p "${{ matrix.archive }}"/subs-rs{,-gui}.exe | grep "DLL Name" | sort -fu
-          fi
-          "${{ matrix.archive }}/subs-rs$exe" --help > /dev/null
-          "${{ matrix.archive }}/subs-rs-gui$exe" --help > /dev/null
-          "${{ matrix.archive }}/ffmpeg$exe" -version > /dev/null
-          # The GUI is a local web app: start it and load its page.
-          "${{ matrix.archive }}/subs-rs-gui$exe" --no-open --port 8799 &
-          gui=$!
-          curl -sSf --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:8799/
-          kill "$gui"
-          if [[ "$RUNNER_OS" == Windows ]]; then 7z l "$ASSET"; else tar -tvzf "$ASSET"; fi
-      - name: Build Linux AppImage
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          ./packaging/linux/build-appimage.sh \
-            --ffmpeg "${{ matrix.archive }}/ffmpeg" \
-            --out "subs-rs-linux-x86_64.AppImage"
-          ./subs-rs-linux-x86_64.AppImage --appimage-extract-and-run --cli --help > /dev/null
-      - name: Build Linux Flatpak bundle
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          sudo apt-get update && sudo apt-get install -y flatpak flatpak-builder
-          ./packaging/flatpak/build-flatpak.sh \
-            --ffmpeg "${{ matrix.archive }}/ffmpeg" \
-            --out "subs-rs-linux-x86_64.flatpak"
-          flatpak install --user --noninteractive ./subs-rs-linux-x86_64.flatpak
-          app=io.github.alexandre_k.SubtitleGenerator
-          flatpak run "$app" --help > /dev/null
-          flatpak run --command=subs-rs "$app" --help > /dev/null
-      - name: Build macOS DMG
-        if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          ./packaging/macos/build-dmg.sh \
-            --ffmpeg "${{ matrix.archive }}/ffmpeg" \
-            --out "subs-rs-macos-arm64.dmg"
-          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" subs-rs-macos-arm64.dmg
-          app="$RUNNER_TEMP/dmg/SubMaker.app"
-          codesign --verify --deep --strict "$app"
-          ls -l "$app/Contents/MacOS"
-          "$app/Contents/MacOS/subs-rs" --help > /dev/null
-          "$app/Contents/MacOS/subs-rs-gui" --help > /dev/null
-          hdiutil detach "$RUNNER_TEMP/dmg"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.archive }}
-          path: ${{ env.ASSET }}
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
-        with:
-          name: subs-rs-linux-x86_64.AppImage
-          path: subs-rs-linux-x86_64.AppImage
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
-        with:
-          name: subs-rs-linux-x86_64.flatpak
-          path: subs-rs-linux-x86_64.flatpak
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS'
-        with:
-          name: subs-rs-macos-arm64.dmg
-          path: subs-rs-macos-arm64.dmg
-
-  # Optional NVIDIA CUDA build for Linux. It needs the CUDA runtime and cuBLAS (CUDA 12) on the
-  # user's machine, so the Vulkan archive stays the default; a failure here does not stop a release.
-  build-cuda:
-    name: subs-rs-linux-x86_64-cuda
-    runs-on: ubuntu-22.04
-    continue-on-error: true
-    env:
-      # Turing through Hopper (RTX 20xx-40xx, A100, H100) plus PTX for newer GPUs.
-      CMAKE_CUDA_ARCHITECTURES: "75-real;80-real;86-real;89-real;90"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Jimver/cuda-toolkit@v0.2.24
-        with:
-          cuda: "12.8.1"
-          method: network
-          sub-packages: '["nvcc", "cudart", "cudart-dev"]'
-          non-cuda-sub-packages: '["libcublas", "libcublas-dev"]'
-      - name: Build subs-rs (cuda)
-        run: cargo build --release --features cuda
-      - name: Build subs-rs-gui
-        run: cargo build --release --manifest-path gui/Cargo.toml
-      - name: Package
-        run: |
-          set -euo pipefail
-          dir=subs-rs-linux-x86_64-cuda
-          mkdir -p "$dir"
-          cp target/release/subs-rs gui/target/release/subs-rs-gui README.md HOWTO.md "$dir/"
-          [[ -f LICENSE ]] && cp LICENSE "$dir/"
-          tar -czf "$dir.tar.gz" "$dir"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: subs-rs-linux-x86_64-cuda
-          path: subs-rs-linux-x86_64-cuda.tar.gz
-
   release:
-    name: Publish GitHub Release
-    needs: [build, build-cuda]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.create_release) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Determine release tag
-        id: meta
-        run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            tag="${{ github.ref_name }}"
-          elif [[ -n "${{ inputs.tag }}" ]]; then
-            tag="${{ inputs.tag }}"
-          else
-            version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
-            tag="v${version}"
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: Download all packaged artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
-      - name: List release assets
-        run: ls -lh release-assets
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - run: |
+          ls -lh release-assets
+          for f in release-assets/*.tar.gz; do echo "== $f"; tar tzf "$f"; done
+          unzip -l release-assets/*.zip
+      - uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
+          tag_name: v0.1.0-draft-test
+          draft: true
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: release-assets/*
