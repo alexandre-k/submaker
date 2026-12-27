@@ -89,6 +89,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.archive }}-${{ env.VULKAN_VERSION }}
+          add-job-id-key: "false" # build-macos and build-macos-retry share theirs
           workspaces: . -> ${{ matrix.target }}
       - name: Build subs-rs (${{ matrix.features }})
         run: cargo build --release --features ${{ matrix.features }}
@@ -209,7 +210,7 @@ jobs:
   build-macos:
     name: ${{ matrix.archive }}
     runs-on: ${{ matrix.os }}
-    strategy:
+    strategy: &macos-strategy
       matrix:
         include:
           # GitHub retired macos-14 in November 2026; MACOSX_DEPLOYMENT_TARGET keeps older macOS working.
@@ -218,6 +219,16 @@ jobs:
             archive: subs-rs-macos-arm64
             vulkan: false
             target: target
+    env: *build-env
+    steps: *build-steps
+
+  # GitHub cancels a job that got no runner within 15 minutes, which happens to macOS at busy times.
+  build-macos-retry:
+    name: ${{ matrix.archive }} (second try)
+    needs: build-macos
+    if: ${{ !cancelled() && needs.build-macos.result == 'cancelled' }}
+    runs-on: ${{ matrix.os }}
+    strategy: *macos-strategy
     env: *build-env
     steps: *build-steps
 
@@ -314,7 +325,10 @@ jobs:
   # The packages that finish after the release was published.
   release-macos:
     name: Add the macOS apps to the release
-    needs: [release, build-macos]
+    needs: [release, build-macos, build-macos-retry]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success'
+      && (needs.build-macos.result == 'success' || needs.build-macos-retry.result == 'success') }}
     runs-on: ubuntu-latest
     env:
       PACKAGES: subs-rs-macos-arm64*
