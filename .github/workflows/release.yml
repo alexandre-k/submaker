@@ -41,7 +41,8 @@ jobs:
             features: vulkan
             archive: subs-rs-linux-x86_64
             vulkan: true
-          - os: macos-14
+          # GitHub retired macos-14 in November 2026; MACOSX_DEPLOYMENT_TARGET keeps older macOS working.
+          - os: macos-15
             features: metal
             archive: subs-rs-macos-arm64
             vulkan: false
@@ -49,6 +50,9 @@ jobs:
             features: vulkan
             archive: subs-rs-windows-x86_64
             vulkan: true
+    env:
+      # Same minimum as LSMinimumSystemVersion in packaging/macos/build-dmg.sh (ignored elsewhere).
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -56,13 +60,16 @@ jobs:
         if: matrix.vulkan
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
-          vulkan_version: latest
+          # Not `latest`: glslc from SDK 1.4.370 rejects 16 shaders of the whisper.cpp that
+          # whisper-rs-sys 0.15 bundles (duplicate RoundingModeRTE). Bump together with whisper-rs.
+          vulkan_version: 1.4.335.0
           install_runtime: true
           cache: true
           stripdown: true
-      - name: Install the Vulkan loader (Linux)
+      # libvulkan1 has only libvulkan.so.1; linking with -lvulkan needs libvulkan.so from the -dev package.
+      - name: Install the Vulkan loader and its link library (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libvulkan1
+        run: sudo apt-get update && sudo apt-get install -y libvulkan1 libvulkan-dev
       - name: Point bindgen at LLVM and shorten target dir (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -71,7 +78,15 @@ jobs:
           # Keep whisper-rs-sys / ggml-vulkan ExternalProject paths under Windows' 260-char MAX_PATH.
           echo "CARGO_TARGET_DIR=D:\\t" >> "$GITHUB_ENV"
       - name: Build subs-rs (${{ matrix.features }})
-        run: cargo build --release --features ${{ matrix.features }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release -vv --features ${{ matrix.features }} 2>&1 | tee "$RUNNER_TEMP/build.log"
+          # On Linux the shader generator only prints this and goes on, leaving a broken GPU backend.
+          if grep -F "cannot compile " "$RUNNER_TEMP/build.log"; then
+            echo "::error::Some Vulkan shaders did not compile"
+            exit 1
+          fi
       - name: Build subs-rs-gui
         run: cargo build --release --manifest-path gui/Cargo.toml
       - name: Package
