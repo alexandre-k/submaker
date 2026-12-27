@@ -231,8 +231,9 @@ jobs:
     outputs:
       built: ${{ steps.done.outputs.built }}
     env:
-      # Turing through Hopper (RTX 20xx-40xx, A100, H100) plus PTX for newer GPUs.
-      CMAKE_CUDA_ARCHITECTURES: "75-real;80-real;86-real;89-real;90"
+      # Consumer cards only, one compiler pass each: GTX 16xx and RTX 20xx (75), RTX 30xx (86),
+      # RTX 40xx (89), RTX 50xx (120a). Other GPUs can use the Vulkan archive.
+      CMAKE_CUDA_ARCHITECTURES: "75-real;86-real;89-real;120a-real"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
