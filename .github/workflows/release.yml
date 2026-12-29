@@ -41,19 +41,16 @@ jobs:
             features: vulkan
             archive: subs-rs-linux-x86_64
             vulkan: true
-          # GitHub retired macos-14 in November 2026; MACOSX_DEPLOYMENT_TARGET keeps older macOS working.
-          - os: macos-15
-            features: metal
-            archive: subs-rs-macos-arm64
-            vulkan: false
+            target: target
           - os: windows-2022
             features: vulkan
             archive: subs-rs-windows-x86_64
             vulkan: true
-    env:
+            target: ../../../t # D:\t, see CARGO_TARGET_DIR below
+    env: &build-env
       # Same minimum as LSMinimumSystemVersion in packaging/macos/build-dmg.sh (ignored elsewhere).
       MACOSX_DEPLOYMENT_TARGET: "13.0"
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Install the Vulkan SDK (headers and the glslc shader compiler)
@@ -86,6 +83,14 @@ jobs:
           lib="$(clang --print-resource-dir)/lib/darwin/libclang_rt.osx.a"
           test -f "$lib"
           echo "RUSTFLAGS=-C link-arg=$lib" >> "$GITHUB_ENV"
+      # Keeps the compiled dependencies (whisper.cpp above all) for the next release. After the steps
+      # that set variables, because those are part of the cache key.
+      - name: Reuse compiled dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.archive }}-${{ env.VULKAN_VERSION }}
+          add-job-id-key: "false" # build-macos and build-macos-retry share theirs
+          workspaces: . -> ${{ matrix.target }}
       - name: Build subs-rs (${{ matrix.features }})
         run: cargo build --release --features ${{ matrix.features }}
       # On Linux the shader generator only prints "cannot compile" and goes on, which would ship a
@@ -200,15 +205,53 @@ jobs:
           name: subs-rs-macos-arm64.dmg
           path: subs-rs-macos-arm64.dmg
 
+  # Same steps as `build`, but on its own: a macOS runner can take a while to become free, and the
+  # release does not wait for it. `release-macos` adds the packages when they are ready.
+  build-macos:
+    name: ${{ matrix.archive }}
+    runs-on: ${{ matrix.os }}
+    strategy: &macos-strategy
+      matrix:
+        include:
+          # GitHub retired macos-14 in November 2026; MACOSX_DEPLOYMENT_TARGET keeps older macOS working.
+          - os: macos-15
+            features: metal
+            archive: subs-rs-macos-arm64
+            vulkan: false
+            target: target
+    env: *build-env
+    steps: *build-steps
+
+  # GitHub cancels a job that got no runner within 15 minutes, which happens to macOS at busy times.
+  build-macos-retry:
+    name: ${{ matrix.archive }} (second try)
+    needs: build-macos
+    if: ${{ !cancelled() && needs.build-macos.result == 'cancelled' }}
+    runs-on: ${{ matrix.os }}
+    strategy: *macos-strategy
+    env: *build-env
+    steps: *build-steps
+
   # Optional NVIDIA CUDA build for Linux. It needs the CUDA runtime and cuBLAS (CUDA 12) on the
-  # user's machine, so the Vulkan archive stays the default; a failure here does not stop a release.
+  # user's machine, so the Vulkan archive stays the default. It can take up to an hour, so the release
+  # does not wait for it: `release-cuda` adds it afterwards, and a failure here changes nothing else.
   build-cuda:
     name: subs-rs-linux-x86_64-cuda
     runs-on: ubuntu-22.04
     continue-on-error: true
+    outputs:
+      built: ${{ steps.done.outputs.built }}
     env:
-      # Turing through Hopper (RTX 20xx-40xx, A100, H100) plus PTX for newer GPUs.
-      CMAKE_CUDA_ARCHITECTURES: "75-real;80-real;86-real;89-real;90"
+      # Consumer cards from 2018 on. Each entry is one more compiler pass:
+      #   75-real    RTX 20xx (2018) and GTX 16xx (2019)
+      #   86-real    RTX 30xx (2020)
+      #   89-real    RTX 40xx (2022)
+      #   120a-real  RTX 50xx (2025)
+      CMAKE_CUDA_ARCHITECTURES: "75-real;86-real;89-real;120a-real"
+      # Older consumer cards, off unless someone asks for them (they can use the Vulkan archive):
+      #   52-real    GTX 9xx (2014)
+      #   61-real    GTX 10xx (2016)
+      # CMAKE_CUDA_ARCHITECTURES: "52-real;61-real;75-real;86-real;89-real;120a-real"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -218,6 +261,12 @@ jobs:
           method: network
           sub-packages: '["nvcc", "cudart", "cudart-dev"]'
           non-cuda-sub-packages: '["libcublas", "libcublas-dev"]'
+      - name: Reuse compiled dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            gui
       - name: Build subs-rs (cuda)
         run: cargo build --release --features cuda
       - name: Build subs-rs-gui
@@ -234,12 +283,16 @@ jobs:
         with:
           name: subs-rs-linux-x86_64-cuda
           path: subs-rs-linux-x86_64-cuda.tar.gz
+      - id: done
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
 
   release:
     name: Publish GitHub Release
-    needs: [build, build-cuda]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.create_release) }}
+    needs: build
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.create_release }}
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - name: Determine release tag
@@ -268,3 +321,38 @@ jobs:
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: release-assets/*
+
+  # The packages that finish after the release was published.
+  release-macos:
+    name: Add the macOS apps to the release
+    needs: [release, build-macos, build-macos-retry]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success'
+      && (needs.build-macos.result == 'success' || needs.build-macos-retry.result == 'success') }}
+    runs-on: ubuntu-latest
+    env:
+      PACKAGES: subs-rs-macos-arm64*
+    steps: &add-packages
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ env.PACKAGES }}
+          path: late-assets
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          ls -lh late-assets
+          gh release upload "$TAG" late-assets/* --clobber
+
+  release-cuda:
+    name: Add the CUDA archive to the release
+    needs: [release, build-cuda]
+    # build-cuda counts as successful even when it fails (continue-on-error), hence its output.
+    if: ${{ needs.build-cuda.outputs.built == 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      PACKAGES: subs-rs-linux-x86_64-cuda
+    steps: *add-packages
